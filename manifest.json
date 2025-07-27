@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "可灵自动提交工具",
+  "version": "1.0.3",
+  "description": "自动在可灵网页上提交图片和提示词",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "fileSystem",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://app.klingai.com/*"
+  ],
+  "action": {
+    "default_title": "可灵自动提交 v1.1"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://app.klingai.com/*"],
+      "js": ["floating-window.js", "content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["injected.js"],
+      "matches": ["https://app.klingai.com/*"]
+    }
+  ]
+}
