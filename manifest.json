@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "可灵自动提交工具",
-  "version": "1.0.3",
-  "description": "自动在可灵网页上提交图片和提示词",
+  "name": "Vidu批量图生视频工具",
+  "version": "1.0.0",
+  "description": "自动在 Vidu 图生视频页面批量上传首帧并提交提示词",
   "permissions": [
     "activeTab",
     "storage",
@@ -10,15 +10,22 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://app.klingai.com/*"
+    "https://www.vidu.cn/*",
+    "https://vidu.cn/*"
   ],
   "action": {
-    "default_title": "可灵自动提交 v1.1"
+    "default_title": "Vidu批量图生视频工具"
   },
   "content_scripts": [
     {
-      "matches": ["https://app.klingai.com/*"],
-      "js": ["floating-window.js", "content.js"],
+      "matches": [
+        "https://www.vidu.cn/*",
+        "https://vidu.cn/*"
+      ],
+      "js": [
+        "floating-window.js",
+        "content.js"
+      ],
       "run_at": "document_end"
     }
   ],
@@ -27,8 +34,13 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["injected.js"],
-      "matches": ["https://app.klingai.com/*"]
+      "resources": [
+        "injected.js"
+      ],
+      "matches": [
+        "https://www.vidu.cn/*",
+        "https://vidu.cn/*"
+      ]
     }
   ]
 }

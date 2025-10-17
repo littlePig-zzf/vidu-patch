@@ -1,477 +1,724 @@
 // 等待DOM加载完成
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initialize);
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initialize);
 } else {
-    initialize();
+  initialize();
 }
 
 function initialize() {
-    console.log('可灵自动提交工具已加载');
-    
-    // 监听来自popup的消息
-    chrome.runtime.onMessage.addListener(async function(request, sender, sendResponse) {
-        if (request.action === 'processImage') {
-            try {
-                await processImageWithPrompt(request.imageFile, request.prompt, request.index, request.total, request.waitTime);
-                sendResponse({ success: true });
-            } catch (error) {
-                console.error('处理图片失败:', error);
-                sendResponse({ success: false, error: error.message });
-            }
-        }
-    });
+  console.log("Vidu批量图生视频工具已加载");
 
-    // 监听来自悬浮窗口的自定义事件
-    document.addEventListener('processKlingImage', async function(e) {
-        const { imageFile, prompt, index, total, waitTime } = e.detail;
-        try {
-            await processImageWithPrompt(imageFile, prompt, index, total, waitTime);
-            
-            // 发送完成事件回悬浮窗口
-            document.dispatchEvent(new CustomEvent('klingImageProcessed', {
-                detail: { index, success: true }
-            }));
-        } catch (error) {
-            console.error('处理失败:', error);
-            document.dispatchEvent(new CustomEvent('klingImageProcessed', {
-                detail: { index, success: false, error: error.message }
-            }));
-        }
-    });
+  ensureOffPeakModeEnabled().catch((error) => {
+    console.warn("初始化错峰模式失败:", error);
+  });
+
+  // 添加错误处理，防止扩展上下文失效
+  window.addEventListener("error", function (e) {
+    if (e.message.includes("Extension context invalidated")) {
+      console.warn("检测到扩展上下文失效，尝试重新初始化...");
+      // 可以在这里添加重新初始化逻辑
+    }
+  });
+
+  // 添加页面卸载时的清理
+  window.addEventListener("beforeunload", function () {
+    console.log("页面即将卸载，清理资源...");
+    window.shouldStopProcessing = true;
+  });
+
+  // 监听来自popup的消息
+  chrome.runtime.onMessage.addListener(async function (
+    request,
+    sender,
+    sendResponse
+  ) {
+    if (request.action === "processImage") {
+      try {
+        await processImageWithPrompt(
+          request.imageFile,
+          request.prompt,
+          request.index,
+          request.total,
+          request.waitTime
+        );
+        sendResponse({ success: true });
+      } catch (error) {
+        console.error("处理图片失败:", error);
+        sendResponse({ success: false, error: error.message });
+      }
+    }
+  });
+
+  // 监听来自悬浮窗口的自定义事件
+  document.addEventListener("processKlingImage", async function (e) {
+    const { imageFile, prompt, index, total, waitTime } = e.detail;
+    try {
+      await processImageWithPrompt(imageFile, prompt, index, total, waitTime);
+
+      // 只有在真正处理完成时才发送成功事件
+      console.log(`第${index}个图片处理完成，发送成功事件`);
+      document.dispatchEvent(
+        new CustomEvent("klingImageProcessed", {
+          detail: { index, success: true },
+        })
+      );
+    } catch (error) {
+      console.error(`第${index}个图片处理失败:`, error);
+      document.dispatchEvent(
+        new CustomEvent("klingImageProcessed", {
+          detail: { index, success: false, error: error.message },
+        })
+      );
+    }
+  });
+
+  document.addEventListener("ensureOffPeakMode", async function () {
+    try {
+      await ensureOffPeakModeEnabled();
+      document.dispatchEvent(
+        new CustomEvent("ensureOffPeakModeResult", {
+          detail: { success: true },
+        })
+      );
+    } catch (error) {
+      document.dispatchEvent(
+        new CustomEvent("ensureOffPeakModeResult", {
+          detail: { success: false, message: error.message },
+        })
+      );
+    }
+  });
+
+  // 添加全局Promise错误处理
+  window.addEventListener("unhandledrejection", function (event) {
+    console.warn("未处理的Promise错误:", event.reason);
+    if (
+      event.reason &&
+      event.reason.message &&
+      event.reason.message.includes("Extension context invalidated")
+    ) {
+      console.warn("检测到扩展上下文失效，忽略此错误");
+      event.preventDefault(); // 阻止默认的错误处理
+    }
+  });
 }
 
-async function processImageWithPrompt(imageFile, prompt, index, total, waitTime = 5000) {
-    console.log(`开始处理第${index}个图片: ${imageFile.name}, 等待时间: ${waitTime}ms`);
+async function ensureOffPeakModeEnabled(timeout = 10000) {
+  const label = await findElementByText(
+    ["span", "div", "p", "label"],
+    "错峰模式",
+    timeout
+  );
 
-    // 等待页面加载完成 - 增加初始等待
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    await waitForElement('div[class*="upload"], div[class*="Upload"]', 15000);
+  if (!label) {
+    throw new Error("未找到“错峰模式”文字，可能是页面布局发生变化");
+  }
 
-    // 1. 上传首帧图片 - 增加间隔
-    console.log('开始上传图片...');
-    await uploadImage(imageFile, '首帧');
-    
-    // 等待上传完成和处理动画
-    console.log('等待上传完成...');
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    await waitForUploadComplete();
-    
-    // 2. 等待提示词输入框出现 - 大幅增加等待时间
-    console.log('等待提示词输入框...');
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    await waitForElement('textarea, input[type="text"], div[contenteditable="true"]', 10000);
-    
-    // 3. 输入提示词 - 增加间隔
-    console.log('开始输入提示词...');
-    await enterPrompt(prompt);
-    
-    // 4. 等待提示词输入完成并确保网站响应 - 大幅增加间隔
-    console.log('等待提示词输入生效...');
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    
-    // 5. 点击立即生成按钮 - 增加前置等待
-    console.log('准备点击生成按钮...');
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    await clickGenerateButton();
-    
-    // 6. 等待生成完成 - 使用更长的默认等待时间
-    console.log('等待生成完成...');
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    await waitForGenerationComplete(Math.max(waitTime, 8000));
-    
-    // 7. 处理完成后额外等待，确保网站有时间处理
-    console.log('等待页面响应...');
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    
-    console.log(`第${index}个图片处理完成`);
-}
+  const possibleContainers = [
+    label.closest("label"),
+    label.closest("div"),
+    label.parentElement,
+    label.nextElementSibling,
+  ].filter(Boolean);
 
-async function uploadImage(imageFile, type) {
-    console.log(`上传${type}图片: ${imageFile.name}`);
-    
-    // 查找上传区域
-    const uploadAreas = await findUploadArea();
-    if (!uploadAreas.length) {
-        throw new Error('未找到上传区域');
-    }
-
-    // 选择对应的上传区域（首帧或尾帧）
-    let uploadArea;
-    if (type === '首帧') {
-        uploadArea = uploadAreas[0];
-    } else {
-        uploadArea = uploadAreas[uploadAreas.length - 1];
-    }
-
-    // 创建文件输入并触发上传
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    input.style.display = 'none';
-    
-    return new Promise((resolve, reject) => {
-        input.addEventListener('change', async function(e) {
-            try {
-                // 将dataURL转换为File对象
-                const file = dataURLtoFile(imageFile.dataUrl, imageFile.name);
-                
-                // 创建数据传输对象
-                const dt = new DataTransfer();
-                dt.items.add(file);
-                
-                // 找到真正的文件输入元素
-                const fileInput = uploadArea.querySelector('input[type="file"]') || 
-                                uploadArea.closest('div').querySelector('input[type="file"]');
-                
-                if (fileInput) {
-                    fileInput.files = dt.files;
-                    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-                    
-                    // 等待上传完成
-                    await waitForUploadComplete();
-                    resolve();
-                } else {
-                    reject(new Error('未找到文件输入元素'));
-                }
-            } catch (error) {
-                reject(error);
-            }
-        });
-        
-        document.body.appendChild(input);
-        
-        // 将文件转换为File对象并设置
-        const file = dataURLtoFile(imageFile.dataUrl, imageFile.name);
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        input.files = dt.files;
-        
-        // 触发change事件
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        
-        // 清理
-        setTimeout(() => {
-            if (input.parentNode) {
-                input.parentNode.removeChild(input);
-            }
-        }, 1000);
-        
-        resolve();
-    });
-}
-
-async function findUploadArea() {
-    const selectors = [
-        'div[class*="upload-area"]',
-        'div[class*="UploadArea"]',
-        'div[class*="image-upload"]',
-        'div[role="button"][aria-label*="上传"]',
-        'div[class*="dropzone"]'
-    ];
-    
-    for (const selector of selectors) {
-        const elements = document.querySelectorAll(selector);
-        if (elements.length > 0) {
-            return Array.from(elements);
-        }
-    }
-    
-    // 如果没有找到特定类名，尝试查找包含上传文字的区域
-    const allDivs = document.querySelectorAll('div');
-    const uploadAreas = Array.from(allDivs).filter(div => 
-        div.textContent.includes('上传') || 
-        div.textContent.includes('拖拽') || 
-        div.textContent.includes('点击')
+  const toggle =
+    possibleContainers
+      .map((container) => container.querySelector?.('button[role="switch"]'))
+      .find(Boolean) ||
+    document.querySelector(
+      'button[role="switch"][aria-checked].w-12:not(#switch-专业模式)'
     );
-    
-    return uploadAreas;
+
+  if (!toggle) {
+    throw new Error("未在页面上找到错峰模式开关");
+  }
+
+  const readState = () => {
+    const dataState = toggle.getAttribute("data-state");
+    if (dataState) return dataState;
+    return toggle.getAttribute("aria-checked") === "true" ? "checked" : "unchecked";
+  };
+
+  if (readState() === "checked") {
+    console.log("错峰模式已开启");
+    return;
+  }
+
+  console.log("检测到错峰模式关闭，尝试开启...");
+  toggle.click();
+  toggle.dispatchEvent(new Event("click", { bubbles: true }));
+
+  const start = Date.now();
+  while (Date.now() - start < 4000) {
+    await delay(200);
+    if (readState() === "checked") {
+      console.log("错峰模式已成功开启");
+      return;
+    }
+  }
+
+  throw new Error("自动开启错峰模式失败，请手动开启后重试");
+}
+
+async function processImageWithPrompt(
+  imageFile,
+  prompt,
+  index,
+  total,
+  waitTime = 5000
+) {
+  console.log(
+    `开始处理第${index}个图片: ${imageFile.name}, 等待时间: ${waitTime}ms`
+  );
+
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime) {
+      chrome.runtime.getURL("");
+    }
+  } catch (error) {
+    if (error.message.includes("Extension context invalidated")) {
+      console.error("扩展上下文已失效，无法继续处理");
+      throw new Error("扩展上下文已失效，请刷新页面后重试");
+    }
+  }
+
+  if (window.shouldStopProcessing) {
+    console.log("检测到停止信号，跳过处理");
+    return;
+  }
+
+  if (document.readyState !== "complete") {
+    console.log("页面未完全加载，等待...");
+    await new Promise((resolve) => {
+      if (document.readyState === "complete") {
+        resolve();
+      } else {
+        window.addEventListener("load", resolve, { once: true });
+      }
+    });
+  }
+
+  if (!window.location.href.includes("vidu.cn/create/img2video")) {
+    throw new Error("当前页面不是 Vidu 图生视频页面，请打开 https://www.vidu.cn/create/img2video");
+  }
+
+  await delay(500);
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  if (index > 1) {
+    await delay(500);
+  }
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 1, status: "completed" },
+    })
+  );
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 2, status: "completed" },
+    })
+  );
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 3, status: "current" },
+    })
+  );
+
+  await clearReferenceImage();
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 3, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  console.log("开始上传图片...");
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 4, status: "current" },
+    })
+  );
+
+  const uploadContext = await uploadImage(imageFile);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 4, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  console.log("等待上传完成...");
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 5, status: "current" },
+    })
+  );
+
+  await waitForUploadComplete(uploadContext);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 5, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  console.log("开始输入提示词...");
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 6, status: "current" },
+    })
+  );
+
+  await enterPrompt(prompt);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 6, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  await delay(300);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 7, status: "current" },
+    })
+  );
+
+  await clickGenerateButton();
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 7, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  await delay(waitTime || 1000);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 8, status: "completed" },
+    })
+  );
+
+  console.log(`第${index}个图片处理完成，已提交创作任务`);
+}
+
+async function clearReferenceImage() {
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  const visibleButtons = Array.from(
+    document.querySelectorAll('[class*="backdrop-blur-[2px]"]')
+  ).filter(isVisibleElement);
+
+  if (!visibleButtons.length) {
+    console.log("未检测到上一张图片，无需清理");
+    return;
+  }
+
+  console.log("检测到上一张图片，准备清除...");
+  const clearButton = visibleButtons[0];
+
+  try {
+    clearButton.click();
+    clearButton.dispatchEvent(new Event("click", { bubbles: true }));
+  } catch (error) {
+    console.warn("清理按钮点击失败，尝试使用备用方式:", error);
+    try {
+      clearButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    } catch (innerError) {
+      console.error("备用点击方式也失败:", innerError);
+    }
+  }
+
+  const start = Date.now();
+  while (Date.now() - start < 5000) {
+    if (window.shouldStopProcessing) {
+      return;
+    }
+    const stillVisible = Array.from(
+      document.querySelectorAll('[class*="backdrop-blur-[2px]"]')
+    ).some(isVisibleElement);
+
+    if (!stillVisible) {
+      console.log("上一张图片已清除");
+      return;
+    }
+    await delay(200);
+  }
+
+  console.log("清理按钮仍然存在，继续后续步骤");
+}
+
+async function uploadImage(imageFile) {
+  console.log(`上传首帧图片: ${imageFile.name}`);
+
+  const trigger = await findElementByText(
+    ["button", '[role="button"]', "label", "span", "div"],
+    "首帧",
+    5000
+  );
+
+  if (!trigger) {
+    throw new Error("未找到“首帧”上传入口");
+  }
+
+  const container =
+    trigger.closest('[class*="card"]') ||
+    trigger.closest('[class*="frame"]') ||
+    trigger.closest('[class*="upload"]') ||
+    trigger.closest("div") ||
+    document.body;
+
+  try {
+    trigger.click();
+    trigger.dispatchEvent(new Event("click", { bubbles: true }));
+  } catch (error) {
+    console.warn("上传入口点击失败，尝试备用触发:", error);
+    try {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    } catch (innerError) {
+      console.error("备用触发也失败:", innerError);
+    }
+  }
+
+  const targetInput = await findNearestFileInput(container, 3000);
+  if (!targetInput) {
+    throw new Error("未找到文件选择控件");
+  }
+
+  const file = dataURLtoFile(imageFile.dataUrl, imageFile.name);
+  const dt = new DataTransfer();
+  dt.items.add(file);
+
+  targetInput.files = dt.files;
+  targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+  targetInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+  return { container, trigger };
+}
+async function waitForUploadComplete(context = {}, timeout = 180000) {
+  const { container } = context;
+  const start = Date.now();
+  let uploadingVisibleOnce = false;
+
+  while (Date.now() - start < timeout) {
+    if (window.shouldStopProcessing) {
+      console.log("检测到停止信号，停止等待上传完成");
+      return;
+    }
+
+    const uploadingIndicators = findElementsByText(
+      ["div", "span", "p"],
+      "上传中"
+    ).filter(isVisibleElement);
+
+    if (uploadingIndicators.length > 0) {
+      uploadingVisibleOnce = true;
+      console.log("检测到“上传中”状态，继续等待...");
+    }
+
+    const hasPreview = hasUploadedPreview(container);
+
+    if (hasPreview && uploadingIndicators.length === 0) {
+      console.log("检测到首帧预览，上传完成");
+      return;
+    }
+
+    if (uploadingVisibleOnce && uploadingIndicators.length === 0) {
+      console.log("“上传中”提示已消失，判定上传完成");
+      return;
+    }
+
+    await delay(300);
+  }
+
+  throw new Error("等待图片上传完成超时，可能是网络异常");
 }
 
 async function enterPrompt(promptText) {
-    console.log('开始输入提示词到网页:', promptText);
-    
-    // 等待提示词输入框完全加载
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    // 根据Playwright定位信息，查找网页上的提示词输入框
-    // 排除悬浮窗口的元素
-    // 更精确的可灵网页提示词输入框定位
-    const isKlingPage = window.location.href.includes('klingai.com');
-    
-    // 可灵网页特定的提示词输入框选择器
-    const klingSelectors = [
-        // 根据实际网页结构，这些应该是可灵网页的提示词输入框
-        'div[role="textbox"]',
-        'textarea[data-testid*="prompt"]',
-        'input[data-testid*="prompt"]',
-        'div[class*="prompt"] textarea',
-        'div[class*="prompt"] input',
-        'textarea[placeholder*="描述"]',
-        'textarea[placeholder*="提示"]',
-        // 更具体的选择器
-        '[class*="TextArea"] textarea',
-        '[class*="Input"] input[type="text"]',
-        // 排除悬浮窗口的选择器
-        'textarea:not([id*="floating"])',
-        'input[type="text"]:not([id*="floating"])',
-        'div[contenteditable="true"]:not([id*="floating"])'
-    ];
-    
-    let promptInput = null;
-    
-    // 尝试使用可灵特定的选择器
-    for (const selector of klingSelectors) {
-        const elements = document.querySelectorAll(selector);
-        for (const element of elements) {
-            // 排除悬浮窗口内的元素
-            if (element.closest('#kling-floating-window')) {
-                continue;
-            }
-            
-            // 检查是否是可见的输入框
-            if (element.offsetParent !== null && element.offsetHeight > 0) {
-                promptInput = element;
-                break;
-            }
-        }
-        if (promptInput) break;
-    }
-    
-    // 如果没有找到，使用更智能的查找方式
-    if (!promptInput) {
-        // 查找所有文本输入框，排除悬浮窗口
-        const allInputs = document.querySelectorAll('input[type="text"], textarea, div[contenteditable="true"]');
-        const validInputs = Array.from(allInputs).filter(input => {
-            return !input.closest('#kling-floating-window') && 
-                   input.offsetParent !== null && 
-                   input.offsetHeight > 0;
-        });
-        
-        // 按优先级排序：有placeholder的优先，然后是可见的输入框
-        validInputs.sort((a, b) => {
-            const aHasPlaceholder = a.placeholder ? 1 : 0;
-            const bHasPlaceholder = b.placeholder ? 1 : 0;
-            return bHasPlaceholder - aHasPlaceholder;
-        });
-        
-        if (validInputs.length > 0) {
-            promptInput = validInputs[0];
-        }
-    }
-    
-    if (!promptInput) {
-        const allInputs = document.querySelectorAll('input[type="text"], textarea, div[contenteditable="true"]');
-        const validInputs = Array.from(allInputs).filter(input => {
-            return !input.closest('#kling-floating-window') && 
-                   input.offsetParent !== null && 
-                   input.offsetHeight > 0;
-        });
-        
-        console.error('=== 调试信息 ===');
-        console.error('所有输入框:', validInputs);
-        console.error('当前页面URL:', window.location.href);
-        console.error('可灵页面判断:', window.location.href.includes('klingai.com'));
-        
-        // 输出所有可能的输入框信息
-        validInputs.forEach((input, index) => {
-            console.error(`输入框${index}:`, {
-                tagName: input.tagName,
-                id: input.id,
-                className: input.className,
-                placeholder: input.placeholder,
-                ariaLabel: input.getAttribute('aria-label'),
-                role: input.getAttribute('role'),
-                type: input.type,
-                contentEditable: input.contentEditable,
-                offsetParent: input.offsetParent !== null,
-                offsetHeight: input.offsetHeight,
-                parentSelector: input.parentElement ? input.parentElement.className : '无父级'
-            });
-        });
-        
-        throw new Error('未找到可灵网页上的提示词输入框');
-    }
-    
-    console.log('找到正确的提示词输入框:', promptInput);
-    console.log('输入框属性:', {
-        tagName: promptInput.tagName,
-        id: promptInput.id,
-        className: promptInput.className,
-        placeholder: promptInput.placeholder,
-        ariaLabel: promptInput.getAttribute('aria-label')
-    });
-    
-    // 确保元素可见并可交互
-    promptInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
-    // 清空原有内容
-    promptInput.value = '';
-    if (promptInput.contentEditable === 'true') {
-        promptInput.innerHTML = '';
-    }
-    
-    // 输入新的提示词
-    promptInput.focus();
-    
-    // 使用多种事件确保输入生效
-    promptInput.value = promptText;
-    promptInput.dispatchEvent(new Event('input', { bubbles: true }));
-    promptInput.dispatchEvent(new Event('change', { bubbles: true }));
-    
-    // 触发键盘事件，确保Vue/React等框架能捕获
-    const keyboardEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
-    promptInput.dispatchEvent(keyboardEvent);
-    
-    // 对于contenteditable元素
-    if (promptInput.contentEditable === 'true') {
-        promptInput.innerHTML = promptText;
-        promptInput.dispatchEvent(new Event('input', { bubbles: true }));
-        promptInput.dispatchEvent(new Event('blur', { bubbles: true }));
-    }
-    
-    // 验证输入是否成功
-    setTimeout(() => {
-        const currentValue = promptInput.value || promptInput.textContent || promptInput.innerHTML;
-        console.log('验证输入结果:', {
-            expected: promptText,
-            actual: currentValue,
-            success: currentValue.includes(promptText)
-        });
-        
-        if (!currentValue.includes(promptText)) {
-            console.warn('提示词输入验证失败，重试中...');
-            // 再次尝试，使用更直接的方式
-            promptInput.value = promptText;
-            promptInput.dispatchEvent(new Event('input', { bubbles: true }));
-            promptInput.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-    }, 500);
-    
-    console.log('提示词已成功输入到网页输入框');
+  const textarea =
+    (await waitForElement("#form-container textarea", 5000)) ||
+    document.querySelector("#form-container textarea");
+
+  if (!textarea) {
+    throw new Error("未找到提示词输入框");
+  }
+
+  textarea.focus();
+  textarea.value = "";
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.dispatchEvent(new Event("change", { bubbles: true }));
+
+  await delay(100);
+
+  textarea.value = promptText || "";
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 async function clickGenerateButton() {
-    console.log('点击立即生成按钮');
-    
-    const selectors = [
-        'button:has-text("立即生成")',
-        'button[class*="generate"]',
-        'button[class*="submit"]',
-        'button:contains("生成")',
-        'button[type="submit"]'
-    ];
-    
-    let generateButton = null;
-    
-    // 尝试多种选择器
-    for (const selector of selectors) {
-        if (selector.includes(':has-text')) {
-            // 对于包含文本的选择器
-            const buttons = document.querySelectorAll('button');
-            generateButton = Array.from(buttons).find(btn => 
-                btn.textContent.includes('立即生成') || 
-                btn.textContent.includes('生成')
-            );
-        } else if (selector.includes(':contains')) {
-            const buttons = document.querySelectorAll('button');
-            generateButton = Array.from(buttons).find(btn => btn.textContent.includes('生成'));
-        } else {
-            generateButton = document.querySelector(selector);
-        }
-        
-        if (generateButton) break;
-    }
-    
-    if (!generateButton) {
-        throw new Error('未找到立即生成按钮');
-    }
-    
-    // 确保按钮可见并可点击
-    generateButton.scrollIntoView({ behavior: 'smooth' });
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
-    generateButton.click();
-    console.log('已点击立即生成按钮');
-}
+  const rawButton = await findElementByText(
+    ["button", '[role="button"]', "span", "div"],
+    "创作",
+    5000
+  );
 
-async function waitForUploadComplete() {
-    console.log('等待上传完成...');
-    
-    const uploadCompleteSelectors = [
-        'img[src*="blob:"]',
-        'img[src*="data:"]', 
-        'div[class*="preview"]',
-        'div[class*="success"]',
-        'div[class*="complete"]'
-    ];
-    
-    for (const selector of uploadCompleteSelectors) {
-        const element = document.querySelector(selector);
-        if (element) {
-            console.log('上传完成');
-            return;
-        }
-    }
-    
-    // 等待最多10秒
-    await waitForElement(uploadCompleteSelectors.join(','), 10000);
-}
+  if (!rawButton) {
+    throw new Error("未找到“创作”按钮");
+  }
 
-async function waitForGenerationComplete(waitTime = 3000) {
-    console.log(`等待生成完成，最大等待时间: ${waitTime}ms...`);
-    
-    // 使用用户自定义的等待时间
-    await new Promise(resolve => setTimeout(resolve, waitTime));
-    
-    // 检查是否有成功提示或页面跳转
-    const successIndicators = [
-        'div[class*="success"]',
-        'div[class*="completed"]',
-        'div:contains("成功")',
-        'div:contains("完成")'
-    ];
-    
-    try {
-        await waitForElement(successIndicators.join(','), Math.min(waitTime, 10000));
-    } catch (error) {
-        console.log('生成状态检测超时，继续下一步');
-    }
+  const button =
+    rawButton.closest?.("button, [role='button']") || rawButton;
+
+  if (typeof button.click === "function") {
+    button.click();
+  } else {
+    button.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true })
+    );
+  }
+
+  await delay(200);
+  return true;
 }
 
 async function waitForElement(selector, timeout = 5000) {
-    return new Promise((resolve, reject) => {
-        const startTime = Date.now();
-        
-        const checkElement = () => {
-            const element = document.querySelector(selector);
-            if (element) {
-                resolve(element);
-                return;
-            }
-            
-            if (Date.now() - startTime > timeout) {
-                reject(new Error(`元素 ${selector} 未找到`));
-                return;
-            }
-            
-            setTimeout(checkElement, 100);
-        };
-        
-        checkElement();
+  return new Promise((resolve, reject) => {
+    const startTime = Date.now();
+
+    const checkElement = () => {
+      // 检查是否应该停止
+      if (window.shouldStopProcessing) {
+        console.log("检测到停止信号，停止等待元素");
+        resolve(null);
+        return;
+      }
+
+      // 尝试多种方式查找元素
+      let element = document.querySelector(selector);
+
+      // 如果没找到，尝试更宽松的查找
+      if (
+        !element &&
+        selector.includes(
+          'textarea, input[type="text"], div[contenteditable="true"]'
+        )
+      ) {
+        // 对于提示词输入框，使用更智能的查找
+        const allInputs = document.querySelectorAll(
+          'textarea, input[type="text"], div[contenteditable="true"]'
+        );
+        element = Array.from(allInputs).find((input) => {
+          return (
+            !input.closest("#kling-floating-window") &&
+            input.offsetParent !== null &&
+            input.offsetHeight > 0
+          );
+        });
+      }
+
+      if (element) {
+        console.log("✅ waitForElement 找到元素:", element);
+        resolve(element);
+        return;
+      }
+
+      if (Date.now() - startTime > timeout) {
+        reject(new Error(`元素 ${selector} 未找到`));
+        return;
+      }
+
+      setTimeout(checkElement, 50);
+    };
+
+    checkElement();
+  });
+}
+
+function delay(ms = 0) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function findElementByText(selectors, text, timeout = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const matches = findElementsByText(selectors, text).filter(
+      isVisibleElement
+    );
+    if (matches.length > 0) {
+      return matches[0];
+    }
+    await delay(100);
+  }
+  return null;
+}
+
+function findElementsByText(selectors, text) {
+  if (!Array.isArray(selectors)) {
+    selectors = [selectors];
+  }
+  const normalizedTarget = normalizeText(text);
+  const result = [];
+
+  for (const selector of selectors) {
+    const elements = document.querySelectorAll(selector);
+    elements.forEach((element) => {
+      if (element.closest("#kling-floating-window")) {
+        return;
+      }
+      const elementText = normalizeText(element.textContent || "");
+      if (elementText.includes(normalizedTarget)) {
+        result.push(element);
+      }
     });
+  }
+
+  return result;
+}
+
+function normalizeText(text) {
+  return (text || "").replace(/\s+/g, "");
+}
+
+function isVisibleElement(element) {
+  if (!element) {
+    return false;
+  }
+  if (element.closest && element.closest("#kling-floating-window")) {
+    return false;
+  }
+
+  const style = window.getComputedStyle(element);
+  if (style.display === "none" || style.visibility === "hidden") {
+    return false;
+  }
+  if (parseFloat(style.opacity) === 0) {
+    return false;
+  }
+
+  const rect = element.getBoundingClientRect();
+  return rect.width > 1 && rect.height > 1;
+}
+
+async function findNearestFileInput(container, timeout = 3000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const input = locateFileInput(container);
+    if (input) {
+      return input;
+    }
+    await delay(100);
+  }
+  return null;
+}
+
+function locateFileInput(container) {
+  const scopes = [];
+  if (container instanceof Element) {
+    let current = container;
+    while (current) {
+      scopes.push(current);
+      current = current.parentElement;
+    }
+  }
+  scopes.push(document.body);
+
+  for (const scope of scopes) {
+    if (!scope) continue;
+    const inputs = Array.from(scope.querySelectorAll('input[type="file"]')).filter(
+      (input) =>
+        !input.disabled && !input.closest("#kling-floating-window")
+    );
+    if (!inputs.length) {
+      continue;
+    }
+
+    const preferred =
+      inputs.find((input) => {
+        const accept = (input.getAttribute("accept") || "").toLowerCase();
+        return accept.includes("image");
+      }) || inputs[0];
+
+    if (preferred) {
+      return preferred;
+    }
+  }
+  return null;
+}
+
+function hasUploadedPreview(container) {
+  const scope = container instanceof Element ? container : document;
+  const images = Array.from(scope.querySelectorAll("img")).filter(
+    (img) => !img.closest("#kling-floating-window")
+  );
+
+  const hasVisibleImage = images.some((img) => {
+    if (!isVisibleElement(img)) {
+      return false;
+    }
+    if (img.naturalWidth > 50 && img.naturalHeight > 50) {
+      return true;
+    }
+    const src = img.getAttribute("src") || "";
+    return src.startsWith("blob:") || src.startsWith("data:");
+  });
+
+  if (hasVisibleImage) {
+    return true;
+  }
+
+  const backgroundElements = Array.from(
+    scope.querySelectorAll('[style*="background-image"]')
+  ).filter(isVisibleElement);
+  if (backgroundElements.length > 0) {
+    return true;
+  }
+
+  const canvasElements = Array.from(scope.querySelectorAll("canvas")).filter(
+    isVisibleElement
+  );
+  return canvasElements.length > 0;
 }
 
 function dataURLtoFile(dataurl, filename) {
-    const arr = dataurl.split(',');
-    const mime = arr[0].match(/:(.*?);/)[1];
-    const bstr = atob(arr[1]);
-    let n = bstr.length;
-    const u8arr = new Uint8Array(n);
-    
-    while (n--) {
-        u8arr[n] = bstr.charCodeAt(n);
-    }
-    
-    return new File([u8arr], filename, { type: mime });
+  const arr = dataurl.split(",");
+  const mime = arr[0].match(/:(.*?);/)[1];
+  const bstr = atob(arr[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+
+  return new File([u8arr], filename, { type: mime });
 }
