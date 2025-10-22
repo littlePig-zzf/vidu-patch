@@ -5,24 +5,40 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // 点击插件图标时打开悬浮窗口
 chrome.action.onClicked.addListener(async (tab) => {
-  if (tab.url && tab.url.includes("vidu.cn/create/img2video")) {
+  const url = tab.url || "";
+  const isImagePage = url.includes("vidu.cn/create/img2video");
+  const isTextPage = url.includes("vidu.cn/create/text2video");
+
+  if (isImagePage || isTextPage) {
+    const mode = isTextPage ? "text2video" : "img2video";
     // 在当前标签页执行脚本打开悬浮窗口
     chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => {
-        if (window.floatingWindow) {
+      func: (targetMode) => {
+        const showWindow = () => {
+          if (typeof window.initFloatingWindow === "function") {
+            window.initFloatingWindow(targetMode).show();
+          }
+        };
+
+        if (
+          window.floatingWindow &&
+          window.floatingWindow.mode === targetMode
+        ) {
           window.floatingWindow.show();
-        } else if (window.initFloatingWindow) {
-          window.initFloatingWindow().show();
+        } else if (typeof window.initFloatingWindow === "function") {
+          showWindow();
         } else {
-          // 如果悬浮窗口未初始化，重新创建
-          const event = new Event("reinitFloatingWindow");
+          const event = new CustomEvent("reinitFloatingWindow", {
+            detail: { mode: targetMode },
+          });
           document.dispatchEvent(event);
         }
       },
+      args: [mode],
     });
   } else {
-    // 如果不是 Vidu 图生视频页面，打开新标签页
+    // 如果不是 Vidu 生视频页面，默认打开图生视频页面
     chrome.tabs.create({ url: "https://www.vidu.cn/create/img2video" });
   }
 });

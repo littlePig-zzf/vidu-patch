@@ -72,6 +72,25 @@ function initialize() {
     }
   });
 
+  document.addEventListener("processViduTextPrompt", async function (e) {
+    const { prompt, index, total, waitTime } = e.detail;
+    try {
+      await processTextPrompt(prompt, index, total, waitTime);
+      document.dispatchEvent(
+        new CustomEvent("viduTextPromptProcessed", {
+          detail: { index, success: true },
+        })
+      );
+    } catch (error) {
+      console.error(`第${index}个提示词处理失败:`, error);
+      document.dispatchEvent(
+        new CustomEvent("viduTextPromptProcessed", {
+          detail: { index, success: false, error: error.message },
+        })
+      );
+    }
+  });
+
   document.addEventListener("ensureOffPeakMode", async function () {
     try {
       await ensureOffPeakModeEnabled();
@@ -330,6 +349,114 @@ async function processImageWithPrompt(
   console.log(`第${index}个图片处理完成，已提交创作任务`);
 }
 
+async function processTextPrompt(prompt, index, total, waitTime = 5000) {
+  console.log(`开始处理第${index}个提示词: ${prompt}`);
+
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime) {
+      chrome.runtime.getURL("");
+    }
+  } catch (error) {
+    if (error.message.includes("Extension context invalidated")) {
+      console.error("扩展上下文已失效，无法继续处理");
+      throw new Error("扩展上下文已失效，请刷新页面后重试");
+    }
+  }
+
+  if (window.shouldStopProcessing) {
+    console.log("检测到停止信号，跳过处理");
+    return;
+  }
+
+  if (document.readyState !== "complete") {
+    console.log("页面未完全加载，等待...");
+    await new Promise((resolve) => {
+      if (document.readyState === "complete") {
+        resolve();
+      } else {
+        window.addEventListener("load", resolve, { once: true });
+      }
+    });
+  }
+
+  if (!window.location.href.includes("vidu.cn/create/text2video")) {
+    throw new Error(
+      "当前页面不是 Vidu 文生视频页面，请打开 https://www.vidu.cn/create/text2video"
+    );
+  }
+
+  await delay(300);
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  if (index > 1) {
+    await delay(300);
+  }
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 1, status: "completed" },
+    })
+  );
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 2, status: "current" },
+    })
+  );
+
+  await enterPrompt(prompt);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 2, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  await delay(200);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 3, status: "current" },
+    })
+  );
+
+  await clickGenerateButton();
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 3, status: "completed" },
+    })
+  );
+
+  if (window.shouldStopProcessing) {
+    return;
+  }
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 4, status: "current" },
+    })
+  );
+
+  const effectiveWait = Math.max(waitTime || 0, 1000);
+  await delay(effectiveWait);
+
+  document.dispatchEvent(
+    new CustomEvent("updateStep", {
+      detail: { stepIndex: 4, status: "completed" },
+    })
+  );
+
+  console.log(`第${index}个提示词处理完成，已提交创作任务`);
+}
+
 async function clearReferenceImage() {
   if (window.shouldStopProcessing) {
     return;
@@ -465,9 +592,7 @@ async function waitForUploadComplete(context = {}, timeout = 180000) {
 }
 
 async function enterPrompt(promptText) {
-  const textarea =
-    (await waitForElement("#form-container textarea", 5000)) ||
-    document.querySelector("#form-container textarea");
+  const textarea = await findPromptTextarea(5000);
 
   if (!textarea) {
     throw new Error("未找到提示词输入框");
@@ -483,6 +608,68 @@ async function enterPrompt(promptText) {
   textarea.value = promptText || "";
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   textarea.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function findPromptTextarea(timeout = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const textarea = locatePromptTextarea();
+    if (textarea) {
+      return textarea;
+    }
+    await delay(100);
+  }
+  return locatePromptTextarea();
+}
+
+function locatePromptTextarea() {
+  const selectors = [
+    "#form-container textarea",
+    'textarea[data-testid*="prompt"]',
+    'textarea[placeholder*="提示"]',
+    'textarea[placeholder*="Prompt"]',
+    'textarea[placeholder*="prompt"]',
+    'textarea[placeholder*="描述"]',
+    'textarea[aria-label*="提示"]',
+    'textarea[aria-label*="prompt"]',
+  ];
+
+  for (const selector of selectors) {
+    const candidate = document.querySelector(selector);
+    if (
+      candidate &&
+      !candidate.closest("#kling-floating-window") &&
+      isVisibleElement(candidate)
+    ) {
+      return candidate;
+    }
+  }
+
+  const keywords = ["提示", "prompt", "描述", "description", "文案", "story", "灵感"];
+  const candidates = Array.from(document.querySelectorAll("textarea")).filter(
+    (el) => {
+      if (el.closest("#kling-floating-window")) {
+        return false;
+      }
+      if (!isVisibleElement(el)) {
+        return false;
+      }
+      const mergedText = [
+        el.getAttribute("placeholder") || "",
+        el.getAttribute("aria-label") || "",
+        el.getAttribute("name") || "",
+        el.parentElement?.textContent || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      return keywords.some((keyword) =>
+        mergedText.includes(keyword.toLowerCase())
+      );
+    }
+  );
+
+  return candidates[0] || null;
 }
 
 async function clickGenerateButton() {

@@ -1,6 +1,6 @@
 // 可移动悬浮窗口实现
 class FloatingWindow {
-  constructor() {
+  constructor(mode = "img2video") {
     this.isDragging = false;
     this.currentX = 0;
     this.currentY = 0;
@@ -13,6 +13,10 @@ class FloatingWindow {
     this.isProcessing = false;
     this.shouldStop = false;
 
+    this.mode = mode;
+    this.isTextMode = mode === "text2video";
+    this.imageFiles = [];
+
     this.createFloatingWindow();
     this.loadSettings();
   }
@@ -21,15 +25,15 @@ class FloatingWindow {
     // 创建悬浮窗口容器
     this.window = document.createElement("div");
     this.window.id = "kling-floating-window";
-    this.window.innerHTML = `
-            <div class="floating-header">
-                <span class="floating-title">Vidu批量图生视频工具</span>
-                <div class="floating-controls">
-                    <button class="floating-minimize" title="最小化" id="minimize-btn">−</button>
-                    <button class="floating-close" title="关闭" id="close-btn">×</button>
-                </div>
-            </div>
-            <div class="floating-content">
+    const title = this.isTextMode
+      ? "Vidu批量文生视频工具"
+      : "Vidu批量图生视频工具";
+    const promptPlaceholder = this.isTextMode
+      ? "请输入每个视频的提示词，每行一条"
+      : "请输入每个图片的提示词，每行对应一个图片";
+    const folderSection = this.isTextMode
+      ? ""
+      : `
                 <div class="form-group">
                     <label>选择图片文件夹:</label>
                     <input type="file" id="floating-folder-input" webkitdirectory directory multiple accept="image/*" style="display: none;">
@@ -39,7 +43,18 @@ class FloatingWindow {
                         <div class="preview-placeholder">选择文件夹后将展示前3张图片预览</div>
                     </div>
                 </div>
-                
+                `;
+
+    this.window.innerHTML = `
+            <div class="floating-header">
+                <span class="floating-title">${title}</span>
+                <div class="floating-controls">
+                    <button class="floating-minimize" title="最小化" id="minimize-btn">−</button>
+                    <button class="floating-close" title="关闭" id="close-btn">×</button>
+                </div>
+            </div>
+            <div class="floating-content">
+                ${folderSection}
                 <div class="form-group">
                     <label>等待时间 (秒):</label>
                     <input type="number" id="floating-wait-time" value="3" min="3" max="30" class="wait-input">
@@ -48,7 +63,7 @@ class FloatingWindow {
                 
                 <div class="form-group">
                     <label>提示词 (每行一个):</label>
-                    <textarea id="floating-prompts" placeholder="请输入每个图片的提示词，每行对应一个图片" class="prompt-textarea"></textarea>
+                    <textarea id="floating-prompts" placeholder="${promptPlaceholder}" class="prompt-textarea"></textarea>
                 </div>
                 
                 <div class="floating-actions">
@@ -472,13 +487,15 @@ class FloatingWindow {
     });
 
     // 文件夹选择
-    folderBtn.addEventListener("click", () => {
-      folderInput.click();
-    });
+    if (folderBtn && folderInput) {
+      folderBtn.addEventListener("click", () => {
+        folderInput.click();
+      });
 
-    folderInput.addEventListener("change", (e) => {
-      this.handleFolderSelection(e.target.files);
-    });
+      folderInput.addEventListener("change", (e) => {
+        this.handleFolderSelection(e.target.files);
+      });
+    }
 
     // 开始按钮
     startBtn.addEventListener("click", () => {
@@ -645,71 +662,87 @@ class FloatingWindow {
   }
 
   async startProcessing() {
-    const files = this.imageFiles || [];
-    const waitTime =
-      parseInt(this.window.querySelector("#floating-wait-time").value) || 3;
+    const waitInput = this.window.querySelector("#floating-wait-time");
+    const waitTimeSeconds = parseInt(waitInput?.value, 10) || 3;
+    const waitTimeMs = waitTimeSeconds * 1000;
 
-    // 记录开始处理时的提示词框内容
     const promptsTextarea = this.window.querySelector("#floating-prompts");
     console.log("开始处理时的提示词框内容:", promptsTextarea.value);
 
-    const prompts = promptsTextarea.value
-      .trim()
+    let prompts = (promptsTextarea.value || "")
       .split("\n")
-      .filter((p) => p.trim());
-
-    if (files.length === 0) {
-      this.showStatus("请选择包含图片的文件夹", "error");
-      return;
-    }
+      .map((p) => p.trim())
+      .filter(Boolean);
 
     if (prompts.length === 0) {
       this.showStatus("请输入提示词", "error");
       return;
     }
 
-    if (files.length !== prompts.length) {
-      const confirmed = confirm(
-        `图片数量(${files.length})与提示词数量(${prompts.length})不匹配！\n` +
-          `图片：${files.length}张\n` +
-          `提示词：${prompts.length}个\n\n` +
-          `是否继续？系统将按较少数量处理。`
-      );
-
-      if (!confirmed) {
+    let sortedFiles = [];
+    if (!this.isTextMode) {
+      const files = this.imageFiles || [];
+      if (files.length === 0) {
+        this.showStatus("请选择包含图片的文件夹", "error");
         return;
       }
 
-      // 按较少数量处理
-      const minCount = Math.min(files.length, prompts.length);
-      files.splice(minCount);
-      prompts.splice(minCount);
+      if (files.length !== prompts.length) {
+        const confirmed = confirm(
+          `图片数量(${files.length})与提示词数量(${prompts.length})不匹配！\n` +
+            `图片：${files.length}张\n` +
+            `提示词：${prompts.length}个\n\n` +
+            `是否继续？系统将按较少数量处理。`
+        );
+
+        if (!confirmed) {
+          return;
+        }
+
+        const minCount = Math.min(files.length, prompts.length);
+        files.splice(minCount);
+        prompts.splice(minCount);
+      }
+
+      sortedFiles = Array.from(this.imageFiles || []).sort((a, b) => {
+        const aNum = parseInt(a.name.match(/\d+/)?.[0] || "0", 10);
+        const bNum = parseInt(b.name.match(/\d+/)?.[0] || "0", 10);
+        return aNum - bNum;
+      });
+      this.imageFiles = sortedFiles;
     }
 
-    // 按文件名排序
-    const sortedFiles = Array.from(files).sort((a, b) => {
-      const aNum = parseInt(a.name.match(/\d+/)?.[0] || "0");
-      const bNum = parseInt(b.name.match(/\d+/)?.[0] || "0");
-      return aNum - bNum;
-    });
+    const totalCount = this.isTextMode ? prompts.length : sortedFiles.length;
+    const itemLabel = this.isTextMode ? "提示词" : "图片";
 
-    // 设置处理状态
+    if (totalCount === 0) {
+      this.showStatus(`没有可处理的${itemLabel}`, "error");
+      return;
+    }
+
     this.isProcessing = true;
     this.shouldStop = false;
-    window.shouldStopProcessing = false; // 清除停止信号
+    window.shouldStopProcessing = false;
 
-    // 显示处理步骤
-    const processingSteps = [
-      { text: "检查错峰模式", status: "pending" },
-      { text: "准备处理图片", status: "pending" },
-      { text: "切换到视频生成页面", status: "pending" },
-      { text: "清空之前的图片", status: "pending" },
-      { text: "上传新图片", status: "pending" },
-      { text: "等待上传完成", status: "pending" },
-      { text: "输入提示词", status: "pending" },
-      { text: "点击生成按钮", status: "pending" },
-      { text: "等待生成开始", status: "pending" },
-    ];
+    const processingSteps = this.isTextMode
+      ? [
+          { text: "检查错峰模式", status: "pending" },
+          { text: "准备提示词", status: "pending" },
+          { text: "输入提示词", status: "pending" },
+          { text: "点击生成按钮", status: "pending" },
+          { text: "等待生成开始", status: "pending" },
+        ]
+      : [
+          { text: "检查错峰模式", status: "pending" },
+          { text: "准备处理图片", status: "pending" },
+          { text: "切换到视频生成页面", status: "pending" },
+          { text: "清空之前的图片", status: "pending" },
+          { text: "上传新图片", status: "pending" },
+          { text: "等待上传完成", status: "pending" },
+          { text: "输入提示词", status: "pending" },
+          { text: "点击生成按钮", status: "pending" },
+          { text: "等待生成开始", status: "pending" },
+        ];
     this.showSteps(processingSteps);
     this.updateStep(0, "current");
 
@@ -725,104 +758,109 @@ class FloatingWindow {
       const startBtn = this.window.querySelector("#floating-start-btn");
       startBtn.disabled = false;
       startBtn.textContent = "停止处理";
-      startBtn.className = "action-btn secondary"; // 改为红色停止按钮样式
+      startBtn.className = "action-btn secondary";
 
       let completedCount = 0;
-      const totalCount = sortedFiles.length;
 
-      for (let i = 0; i < sortedFiles.length; i++) {
+      for (let i = 0; i < totalCount; i++) {
         this.resetSteps(true);
         this.updateStep(1, "current");
-        // 检查是否应该停止
+
         if (this.shouldStop) {
           this.showStatus("处理已停止", "info");
           break;
         }
 
-        const file = sortedFiles[i];
-        const prompt = prompts[i];
-
-        try {
+        if (this.isTextMode) {
+          const prompt = prompts[i];
           this.showStatus(
-            `正在处理第${i + 1}个图片: ${file.name}\n提示词: ${prompt}`,
+            `正在处理第${i + 1}个提示词:\n${prompt}`,
             "info"
           );
-
-          // 发送到content script处理
-          const imageData = await this.fileToDataURL(file);
-          await this.processImage(
-            file,
-            prompt,
-            i + 1,
-            sortedFiles.length,
-            waitTime * 1000,
-            imageData
-          );
-
-          console.log(`第${i + 1}个图片处理成功`);
-          completedCount++;
-        } catch (error) {
-          console.error(`第${i + 1}个图片处理失败:`, error);
-          this.showStatus(
-            `第${i + 1}个图片处理失败: ${error.message}`,
-            "error"
-          );
-          // 继续处理下一个图片，不中断整个流程
-          if (
-            error?.message &&
-            (error.message.includes("上传完成超时") ||
-              error.message.includes("网络异常"))
-          ) {
-            this.shouldStop = true;
-            window.shouldStopProcessing = true;
-            this.showNetworkErrorNotification(error.message);
-            break;
+          try {
+            await this.processTextPrompt(prompt, i + 1, totalCount, waitTimeMs);
+            console.log(`第${i + 1}个提示词处理成功`);
+            completedCount++;
+          } catch (error) {
+            console.error(`第${i + 1}个提示词处理失败:`, error);
+            this.showStatus(
+              `第${i + 1}个提示词处理失败: ${error.message}`,
+              "error"
+            );
+          }
+        } else {
+          const file = sortedFiles[i];
+          const prompt = prompts[i];
+          try {
+            this.showStatus(
+              `正在处理第${i + 1}个图片: ${file.name}\n提示词: ${prompt}`,
+              "info"
+            );
+            const imageData = await this.fileToDataURL(file);
+            await this.processImage(
+              file,
+              prompt,
+              i + 1,
+              totalCount,
+              waitTimeMs,
+              imageData
+            );
+            console.log(`第${i + 1}个图片处理成功`);
+            completedCount++;
+          } catch (error) {
+            console.error(`第${i + 1}个图片处理失败:`, error);
+            this.showStatus(
+              `第${i + 1}个图片处理失败: ${error.message}`,
+              "error"
+            );
+            if (
+              error?.message &&
+              (error.message.includes("上传完成超时") ||
+                error.message.includes("网络异常"))
+            ) {
+              this.shouldStop = true;
+              window.shouldStopProcessing = true;
+              this.showNetworkErrorNotification(error.message);
+              break;
+            }
           }
         }
 
-        // 检查是否应该停止
         if (this.shouldStop) {
           this.showStatus("处理已停止", "info");
           break;
         }
 
-        // 等待一段时间确保生成任务稳定开始，然后处理下一个图片
-        console.log(`等待${waitTime}秒后处理下一个图片...`);
-        await new Promise((resolve) => setTimeout(resolve, waitTime * 1000));
+        console.log(
+          `等待${waitTimeSeconds}秒后处理下一个${itemLabel}...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, waitTimeMs));
       }
 
-      // 等待所有任务真正完成
       if (!this.shouldStop) {
         this.showStatus("等待所有任务完成...", "info");
-
-        // 等待额外的时间确保所有任务都真正提交
-        await new Promise((resolve) => setTimeout(resolve, waitTime * 1000));
-
+        await new Promise((resolve) => setTimeout(resolve, waitTimeMs));
         this.showStatus(
-          `所有图片处理完成！已处理 ${completedCount}/${totalCount} 个图片`,
+          `所有${itemLabel}处理完成！已处理 ${completedCount}/${totalCount} 个${itemLabel}`,
           "success"
         );
-        // 任务完成提示
         this.showCompleteNotification(completedCount);
       }
     } catch (error) {
       console.error("处理错误:", error);
       this.showStatus(`处理失败: ${error.message}`, "error");
     } finally {
-      // 记录处理完成后的提示词框内容
       const promptsTextarea = this.window.querySelector("#floating-prompts");
       console.log("处理完成后的提示词框内容:", promptsTextarea.value);
 
-      // 重置按钮状态
       const startBtn = this.window.querySelector("#floating-start-btn");
       startBtn.disabled = false;
       startBtn.textContent = "开始自动提交";
-      startBtn.className = "action-btn primary"; // 恢复绿色开始按钮样式
+      startBtn.className = "action-btn primary";
       this.isProcessing = false;
       this.shouldStop = false;
-      window.shouldStopProcessing = false; // 清除停止信号
+      window.shouldStopProcessing = false;
 
-      // 隐藏步骤显示
       this.hideSteps();
     }
   }
@@ -876,6 +914,48 @@ class FloatingWindow {
     });
   }
 
+  async processTextPrompt(prompt, index, total, waitTime) {
+    return new Promise((resolve, reject) => {
+      if (this.shouldStop) {
+        resolve();
+        return;
+      }
+
+      const event = new CustomEvent("processViduTextPrompt", {
+        detail: {
+          prompt,
+          index,
+          total,
+          waitTime,
+        },
+      });
+
+      document.dispatchEvent(event);
+
+      let timeoutId;
+
+      const handler = (e) => {
+        if (e.detail.index === index) {
+          clearTimeout(timeoutId);
+          document.removeEventListener("viduTextPromptProcessed", handler);
+          if (e.detail.success) {
+            resolve();
+          } else {
+            reject(new Error(e.detail.error || "提示词处理失败"));
+          }
+        }
+      };
+
+      document.addEventListener("viduTextPromptProcessed", handler);
+
+      const timeoutDuration = Math.max((waitTime || 0) + 60000, 120000);
+      timeoutId = setTimeout(() => {
+        document.removeEventListener("viduTextPromptProcessed", handler);
+        reject(new Error(`第${index}个提示词处理超时，可能是网络异常`));
+      }, timeoutDuration);
+    });
+  }
+
   fileToDataURL(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -885,7 +965,7 @@ class FloatingWindow {
     });
   }
 
-  showCompleteNotification(totalImages) {
+  showCompleteNotification(totalItems) {
     this.ensureNotificationStyles();
 
     // 避免重复弹窗
@@ -896,15 +976,17 @@ class FloatingWindow {
 
     const notification = document.createElement("div");
     notification.id = "kling-complete-notification";
+    const itemLabel = this.isTextMode ? "提示词" : "图片";
+    const pageLabel = this.isTextMode ? "文生视频" : "图生视频";
     notification.innerHTML = `
             <div class="notification-overlay">
                 <div class="notification-content success">
                     <div class="notification-icon">🎉</div>
                     <div class="notification-title">任务完成！</div>
                     <div class="notification-message">
-                        已成功提交 ${totalImages} 个图片生成任务
+                        已成功提交 ${totalItems} 个${itemLabel}生成任务
                         <br>
-                        请前往 Vidu 图生视频页面查看生成结果
+                        请前往 Vidu ${pageLabel}页面查看生成结果
                         <br>
                         <small>注意：任务可能需要几分钟时间才能完全处理完成</small>
                     </div>
@@ -1206,16 +1288,23 @@ class FloatingWindow {
     }
   }
 
+  getSettingsKey() {
+    return this.isTextMode ? "klingAutoSettingsText" : "klingAutoSettings";
+  }
+
   saveSettings() {
     const settings = {
       waitTime: this.window.querySelector("#floating-wait-time").value,
       prompts: this.window.querySelector("#floating-prompts").value,
     };
-    localStorage.setItem("klingAutoSettings", JSON.stringify(settings));
+    localStorage.setItem(this.getSettingsKey(), JSON.stringify(settings));
   }
 
   loadSettings() {
-    const saved = localStorage.getItem("klingAutoSettings");
+    let saved = localStorage.getItem(this.getSettingsKey());
+    if (!saved && this.isTextMode) {
+      saved = localStorage.getItem("klingAutoSettings");
+    }
     if (saved) {
       const settings = JSON.parse(saved);
       this.window.querySelector("#floating-wait-time").value =
@@ -1268,15 +1357,28 @@ class FloatingWindow {
 // 初始化悬浮窗口
 let floatingWindow;
 
-function initFloatingWindow() {
-  if (!floatingWindow) {
-    floatingWindow = new FloatingWindow();
+function initFloatingWindow(mode = "img2video") {
+  if (!floatingWindow || floatingWindow.mode !== mode) {
+    if (floatingWindow?.window?.parentNode) {
+      floatingWindow.window.remove();
+    }
+    floatingWindow = new FloatingWindow(mode);
   }
+  window.floatingWindow = floatingWindow;
   return floatingWindow;
 }
 
 // 创建浮动按钮来显示/隐藏窗口
-function createFloatingButton() {
+function createFloatingButton(mode) {
+  const isTextMode = mode === "text2video";
+  const existingButton = document.querySelector("#kling-toggle-button");
+  if (existingButton?.parentNode) {
+    existingButton.remove();
+  }
+  const existingTooltip = document.querySelector("#kling-button-tooltip");
+  if (existingTooltip?.parentNode) {
+    existingTooltip.remove();
+  }
   const button = document.createElement("div");
   button.id = "kling-toggle-button";
   button.innerHTML = "Vidu";
@@ -1315,7 +1417,7 @@ function createFloatingButton() {
   });
 
   button.addEventListener("click", () => {
-    initFloatingWindow().toggle();
+    initFloatingWindow(mode).toggle();
   });
 
   // 添加脉冲动画
@@ -1338,7 +1440,10 @@ function createFloatingButton() {
   // 添加提示文字
   const tooltip = document.createElement("div");
   tooltip.id = "kling-button-tooltip";
-  tooltip.textContent = "点击打开Vidu批量图生视频工具";
+  const tooltipText = isTextMode
+    ? "点击打开Vidu批量文生视频工具"
+    : "点击打开Vidu批量图生视频工具";
+  tooltip.textContent = tooltipText;
   tooltip.style.cssText = `
         position: fixed;
         bottom: 85px;
@@ -1368,17 +1473,21 @@ function createFloatingButton() {
 
 // 注入到页面
 function initPlugin() {
-  const isTargetPage = window.location.href.includes(
-    "vidu.cn/create/img2video"
-  );
-  if (!isTargetPage) {
-    console.log("Vidu批量图生视频工具: 当前页面不是图生视频页面，跳过初始化");
+  const currentUrl = window.location.href;
+  const isImagePage = currentUrl.includes("vidu.cn/create/img2video");
+  const isTextPage = currentUrl.includes("vidu.cn/create/text2video");
+  if (!isImagePage && !isTextPage) {
+    console.log(
+      "Vidu批量视频工具: 当前页面不是受支持的生视频页面，跳过初始化"
+    );
     return;
   }
 
-  createFloatingButton();
+  const mode = isTextPage ? "text2video" : "img2video";
+
+  createFloatingButton(mode);
   // 初始化悬浮窗口但不显示
-  initFloatingWindow();
+  initFloatingWindow(mode);
 
   // 隐藏悬浮窗口
   if (floatingWindow) {
@@ -1386,12 +1495,9 @@ function initPlugin() {
   }
 
   // 监听重新初始化事件
-  document.addEventListener("reinitFloatingWindow", () => {
-    if (floatingWindow) {
-      floatingWindow.show();
-    } else {
-      initFloatingWindow().show();
-    }
+  document.addEventListener("reinitFloatingWindow", (event) => {
+    const requestedMode = event?.detail?.mode || mode;
+    initFloatingWindow(requestedMode).show();
   });
 }
 
